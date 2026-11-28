@@ -1,0 +1,56 @@
+{
+  "name": "dsh-weekly-journal",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "One weekly page in the DSH sidebar: numbered entries, check-off, automation-task hand-off.",
+  "license": "MIT",
+  "author": "fengtianyang523",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "weekly-journal",
+    "notes",
+    "automation"
+  ],
+  "homepage": "https://github.com/fengtianyang523/dsh-weekly-journal#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fengtianyang523/dsh-weekly-journal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fengtianyang523/dsh-weekly-journal/issues"
+  },
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "src",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

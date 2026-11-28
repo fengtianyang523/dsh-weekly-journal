@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Weekly journal",
+    "description": "Weekly journal in the left sidebar keeps just this week's page: numbered entries you can check off and turn into automation tasks. Last week stays collapsed and read-only; older weeks are deleted automatically and cannot be recovered.",
+    "detail": "docs/DETAIL.md"
+  }
+}
