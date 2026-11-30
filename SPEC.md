@@ -23,7 +23,9 @@
 
 - 页面右上角新增图钉开关（`aria-pressed`），仅在 Windows 桌面出现。
 - 开关与条目写入 `<DSH_HOME>/storages/weekly-journal/overlay.json`：`{ enabled, updatedAt, items: [{ text }] }`，只含**本周未完成且非空**的条目（上限 30 条、每条 200 字）。
-- 悬浮层是 `overlay/overlay.ps1` 实现的 WPF 小进程：右边缘 14px 折叠箭头，hover 向左展开 320×420，无标题无日期；通知区图标可勾选开关或退出；关闭只隐藏窗口、保留托盘；插件卸载时结束进程。
+- 悬浮层是 `overlay/overlay.ps1` 实现的 WPF 小进程：右边缘 14px 折叠箭头，从屏幕边缘缓入 320ms；hover 向左展开 240ms 缓出；无标题无日期；通知区图标可勾选开关或退出；关闭只隐藏窗口、保留托盘；插件卸载时结束进程。
+- 面板高度 = 内容高度（最小 76，最大 420 并出现滚动条），整块在工作区垂直居中，避免上下留白。
+- 文字不使用纯黑：浅色 `#3C4149`、深色 `#DDDFE3`；序号与空态提示用 `#9AA0A8` / `#8B929C`。
 - 由 Host 以 `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File … -ParentPid <pid>` 启动，父进程消失自清；连续退出 3 次后停止重试并记警告。
 - 限制说明：Host 插件运行在独立 Node 进程，**无法直接创建 Electron 窗口或托盘**；这是不修改桌面外壳的唯一实现路径，代价是 Windows-only 与一个独立进程。
 

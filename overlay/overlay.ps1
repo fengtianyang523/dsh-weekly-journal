@@ -9,11 +9,20 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $statePath = Join-Path $DataHome 'storages\weekly-journal\overlay.json'
+$collapsedWidth = 14.0
+$expandedWidth = 320.0
+$collapsedHeight = 96.0
+$minHeight = 76.0
+
 $script:expanded = $false
+$script:visible = $false
 $script:enabled = $false
 $script:items = @()
 $script:collapsing = $null
+$script:swapTimer = $null
 $script:notify = $null
+$script:geom = @{ w = 14.0; h = 96.0; l = 0.0; t = 0.0 }
+$script:opacity = 0.0
 
 function Get-Palette {
   $light = $true
@@ -23,11 +32,11 @@ function Get-Palette {
   } catch { }
   if ($light) {
     return @{
-      Fill = '#FFFFFF'; Stroke = '#E3E6EB'; Text = '#0F1115'; Muted = '#9AA1AC'; Hover = '#F2F3F5'
+      Fill = '#FFFFFF'; Stroke = '#E3E6EB'; Text = '#3C4149'; Muted = '#9AA0A8'
     }
   }
   return @{
-    Fill = '#1F2022'; Stroke = '#33353A'; Text = '#F2F3F5'; Muted = '#8B929C'; Hover = '#2A2C30'
+    Fill = '#1F2022'; Stroke = '#33353A'; Text = '#DDDFE3'; Muted = '#8B929C'
   }
 }
 
@@ -64,50 +73,51 @@ function Write-Enabled([bool]$enabled) {
   } catch { }
 }
 
-function Update-TrayText {
-  if ($null -eq $script:notify) { return }
-  try { $script:notify.Text = '周记 · 未完成 ' + $script:items.Count } catch { }
+function New-Brush([string]$hex) {
+  return (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($hex)))
 }
 
 function Build-ListItem([int]$index, [string]$text, $palette) {
   $row = New-Object System.Windows.Controls.Grid
-  $row.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+  $row.Margin = New-Object System.Windows.Thickness(0, 0, 0, 8)
   $colA = New-Object System.Windows.Controls.ColumnDefinition
   $colA.Width = New-Object System.Windows.GridLength(30)
   $colB = New-Object System.Windows.Controls.ColumnDefinition
   $colB.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
   $row.ColumnDefinitions.Add($colA) | Out-Null
   $row.ColumnDefinitions.Add($colB) | Out-Null
+
   $num = New-Object System.Windows.Controls.TextBlock
   [System.Windows.Controls.Grid]::SetColumn($num, 0)
   $num.Text = [string]($index + 1)
-  $num.Width = 30
   $num.FontFamily = 'Microsoft YaHei UI'
   $num.FontSize = 16
-  $num.Foreground = (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($palette.Muted)))
+  $num.LineHeight = 26
+  $num.Foreground = (New-Brush $palette.Muted)
   $row.Children.Add($num) | Out-Null
+
   $label = New-Object System.Windows.Controls.TextBlock
-  $label.Text = $text
   [System.Windows.Controls.Grid]::SetColumn($label, 1)
+  $label.Text = $text
   $label.FontFamily = 'Microsoft YaHei UI'
   $label.FontSize = 16
-  $label.LineHeight = 28
+  $label.LineHeight = 26
   $label.TextWrapping = 'Wrap'
-  $label.Foreground = (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($palette.Text)))
+  $label.Foreground = (New-Brush $palette.Text)
   $row.Children.Add($label) | Out-Null
   return $row
 }
 
-function New-Panel {
+function New-Panel([bool]$showBar = $false) {
   $palette = Get-Palette
   $stack = New-Object System.Windows.Controls.StackPanel
-  $stack.Margin = New-Object System.Windows.Thickness(20, 16, 16, 16)
+  $stack.Margin = New-Object System.Windows.Thickness(20, 18, 18, 14)
   if ($script:items.Count -eq 0) {
     $empty = New-Object System.Windows.Controls.TextBlock
     $empty.Text = '没有未完成的事项'
     $empty.FontFamily = 'Microsoft YaHei UI'
     $empty.FontSize = 13
-    $empty.Foreground = (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($palette.Muted)))
+    $empty.Foreground = (New-Brush $palette.Muted)
     $stack.Children.Add($empty) | Out-Null
   } else {
     for ($i = 0; $i -lt $script:items.Count; $i++) {
@@ -115,20 +125,30 @@ function New-Panel {
     }
   }
   $scroll = New-Object System.Windows.Controls.ScrollViewer
-  $scroll.VerticalScrollBarVisibility = 'Auto'
+  if ($showBar) { $scroll.VerticalScrollBarVisibility = 'Auto' } else { $scroll.VerticalScrollBarVisibility = 'Hidden' }
   $scroll.HorizontalScrollBarVisibility = 'Disabled'
   $scroll.Content = $stack
   return $scroll
+}
+
+function Build-Panel([double]$maxHeight) {
+  $panel = New-Panel $false
+  $panel.Measure([System.Windows.Size]::new($expandedWidth, [double]::PositiveInfinity))
+  $height = $panel.DesiredSize.Height
+  if ($height -lt $minHeight) { $height = $minHeight }
+  if ($height -gt $maxHeight) {
+    $panel = New-Panel $true
+    $height = $maxHeight
+  }
+  return @{ panel = $panel; height = $height }
 }
 
 $app = New-Object System.Windows.Application
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
 
 $area = [System.Windows.SystemParameters]::WorkArea
-$collapsedWidth = 14.0
-$expandedWidth = 320.0
-$expandedHeight = [Math]::Min(420.0, $area.Height - 96.0)
-if ($expandedHeight -lt 160) { $expandedHeight = 160.0 }
+$maxHeight = [Math]::Min(420.0, $area.Height - 120.0)
+if ($maxHeight -lt $minHeight) { $maxHeight = $minHeight }
 
 $window = New-Object System.Windows.Window
 $window.WindowStyle = 'None'
@@ -139,9 +159,15 @@ $window.ShowInTaskbar = $false
 $window.ShowActivated = $false
 $window.ResizeMode = 'NoResize'
 $window.SnapsToDevicePixels = $true
+$window.Opacity = 0
+$window.Width = $collapsedWidth
+$window.Height = $collapsedHeight
+$window.Left = $area.Right
+$window.Top = $area.Top + ($area.Height - $collapsedHeight) / 2
 
 $border = New-Object System.Windows.Controls.Border
 $border.BorderThickness = New-Object System.Windows.Thickness(0.5, 0.5, 0, 0.5)
+$border.CornerRadius = New-Object System.Windows.CornerRadius(8, 0, 0, 8)
 $window.Content = $border
 
 $arrow = New-Object System.Windows.Controls.TextBlock
@@ -150,83 +176,206 @@ $arrow.FontFamily = 'Microsoft YaHei UI'
 $arrow.FontSize = 12
 $arrow.HorizontalAlignment = 'Center'
 $arrow.VerticalAlignment = 'Center'
+$border.Child = $arrow
+
+function Get-CollapsedGeometry {
+  return @{
+    w = $collapsedWidth
+    h = $collapsedHeight
+    l = $area.Right - $collapsedWidth
+    t = $area.Top + ($area.Height - $collapsedHeight) / 2
+  }
+}
+
+function Get-ExpandedGeometry([double]$height) {
+  return @{
+    w = $expandedWidth
+    h = $height
+    l = $area.Right - $expandedWidth
+    t = $area.Top + ($area.Height - $height) / 2
+  }
+}
+
+function Animate-To($target, [int]$milliseconds) {
+  $from = $script:geom
+  $ease = New-Object System.Windows.Media.Animation.CubicEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+  $duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($milliseconds))
+
+  $w = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList @([double]$from.w, [double]$target.w, $duration)
+  $h = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList @([double]$from.h, [double]$target.h, $duration)
+  $l = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList @([double]$from.l, [double]$target.l, $duration)
+  $t = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList @([double]$from.t, [double]$target.t, $duration)
+  foreach ($anim in @($w, $h, $l, $t)) { $anim.EasingFunction = $ease }
+
+  $window.BeginAnimation([System.Windows.Window]::WidthProperty, $w)
+  $window.BeginAnimation([System.Windows.Window]::HeightProperty, $h)
+  $window.BeginAnimation([System.Windows.Window]::LeftProperty, $l)
+  $window.BeginAnimation([System.Windows.Window]::TopProperty, $t)
+  $script:geom = $target
+}
+
+function Animate-Opacity([double]$to, [int]$milliseconds) {
+  $ease = New-Object System.Windows.Media.Animation.CubicEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+  $duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($milliseconds))
+  $anim = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList @([double]$script:opacity, [double]$to, $duration)
+  $anim.EasingFunction = $ease
+  $window.BeginAnimation([System.Windows.Window]::OpacityProperty, $anim)
+  $script:opacity = $to
+}
 
 function Apply-Skin {
   $palette = Get-Palette
-  $border.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($palette.Fill))
-  $border.BorderBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($palette.Stroke))
-  $arrow.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($palette.Muted))
+  $border.Background = (New-Brush $palette.Fill)
+  $border.BorderBrush = (New-Brush $palette.Stroke)
+  $arrow.Foreground = (New-Brush $palette.Muted)
 }
 
-function Show-Collapsed {
-  $script:expanded = $false
-  $window.Width = $collapsedWidth
-  $window.Height = 96
-  $window.Left = $area.Right - $collapsedWidth
-  $window.Top = $area.Top + ($area.Height - 96) / 2
+function Set-CollapsedContent {
   $border.CornerRadius = New-Object System.Windows.CornerRadius(8, 0, 0, 8)
   $border.Child = $arrow
 }
 
-function Show-Expanded {
-  $script:expanded = $true
-  $window.Width = $expandedWidth
-  $window.Height = $expandedHeight
-  $window.Left = $area.Right - $expandedWidth
-  $window.Top = $area.Top + ($area.Height - $expandedHeight) / 2
+function Set-ExpandedContent($panel) {
   $border.CornerRadius = New-Object System.Windows.CornerRadius(16, 0, 0, 16)
-  $border.Child = (New-Panel)
+  $border.Child = $panel
 }
 
-function Set-Visibility {
-  if ($script:enabled) {
-    if (-not $window.IsVisible) { $window.Show(); Show-Collapsed }
+function Expand {
+  if ($script:expanded) { return }
+  $script:expanded = $true
+  $built = Build-Panel $maxHeight
+  $panel = $built.panel
+  $height = $built.height
+  $border.CornerRadius = New-Object System.Windows.CornerRadius(16, 0, 0, 16)
+  $border.Child = $panel
+  Animate-To (Get-ExpandedGeometry $height) 240
+}
+
+function Collapse {
+  if (-not $script:expanded) { return }
+  $script:expanded = $false
+  Animate-To (Get-CollapsedGeometry) 200
+  if ($null -ne $script:swapTimer) { $script:swapTimer.Stop() }
+  $script:swapTimer = New-Object System.Windows.Threading.DispatcherTimer
+  $script:swapTimer.Interval = [TimeSpan]::FromMilliseconds(210)
+  $script:swapTimer.Add_Tick({
+    $script:swapTimer.Stop()
+    if (-not $script:expanded) { Set-CollapsedContent }
+  })
+  $script:swapTimer.Start()
+}
+
+function Show-Overlay {
+  if ($script:visible) { return }
+  $script:visible = $true
+  $script:expanded = $false
+  $script:geom = @{ w = $collapsedWidth; h = $collapsedHeight; l = $area.Right; t = $area.Top + ($area.Height - $collapsedHeight) / 2 }
+  $window.Width = $collapsedWidth
+  $window.Height = $collapsedHeight
+  $window.Left = $area.Right
+  $window.Top = $script:geom.t
+  $window.Opacity = 0
+  Set-CollapsedContent
+  if (-not $window.IsVisible) { $window.Show() }
+  Animate-To (Get-CollapsedGeometry) 320
+  Animate-Opacity 1 300
+}
+
+function Hide-Overlay {
+  if (-not $script:visible) { return }
+  $script:visible = $false
+  $script:expanded = $false
+  $target = $script:geom.Clone()
+  $target.l = $area.Right
+  Animate-To $target 260
+  Animate-Opacity 0 220
+  if ($null -ne $script:swapTimer) { $script:swapTimer.Stop() }
+  $script:swapTimer = New-Object System.Windows.Threading.DispatcherTimer
+  $script:swapTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+  $script:swapTimer.Add_Tick({
+    $script:swapTimer.Stop()
+    if (-not $script:visible -and $window.IsVisible) { $window.Hide() }
+  })
+  $script:swapTimer.Start()
+}
+
+function Refresh-Content {
+  if (-not $script:visible) { return }
+  if ($script:expanded) {
+    $built = Build-Panel $maxHeight
+    $panel = $built.panel
+    $height = $built.height
+    $border.Child = $panel
+    Animate-To (Get-ExpandedGeometry $height) 180
   } else {
-    if ($window.IsVisible) { $window.Hide() }
+    Set-CollapsedContent
   }
-  Update-TrayText
+}
+
+function Update-TrayText {
+  if ($null -eq $script:notify) { return }
+  try { $script:notify.Text = '周记 · 未完成 ' + $script:items.Count } catch { }
 }
 
 if ($RenderTo -ne '') {
-  # Offscreen render of the expanded panel, used to check the visual without a window.
   $script:items = @(
     '整理下周部署清单，标出灰度顺序',
     '和设计师对齐空状态文案',
     '把周报模板固化成自动化任务'
   )
   Apply-Skin
-  $border.CornerRadius = New-Object System.Windows.CornerRadius(16, 0, 0, 16)
-  $border.Child = (New-Panel)
-  $border.Width = $expandedWidth
-  $border.Height = $expandedHeight
-  $border.Measure([System.Windows.Size]::new($expandedWidth, $expandedHeight))
-  $border.Arrange([System.Windows.Rect]::new(0, 0, $expandedWidth, $expandedHeight))
-  $border.UpdateLayout()
-  $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]$expandedWidth), ([int]$expandedHeight), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
-  $bmp.Render($border)
+  $built = Build-Panel $maxHeight
+  $panel = $built.panel
+  $panelHeight = $built.height
+
+  $canvas = New-Object System.Windows.Controls.Canvas
+  $canvas.Width = 380
+  $canvas.Height = 470
+  $canvas.Background = (New-Brush '#EDEFF3')
+
+  $card = New-Object System.Windows.Controls.Border
+  $card.Background = (New-Brush (Get-Palette).Fill)
+  $card.BorderBrush = (New-Brush (Get-Palette).Stroke)
+  $card.BorderThickness = New-Object System.Windows.Thickness(0.5)
+  $card.CornerRadius = New-Object System.Windows.CornerRadius(16, 0, 0, 16)
+  $card.Width = $expandedWidth
+  $card.Height = $panelHeight
+  $card.Child = $panel
+  [System.Windows.Controls.Canvas]::SetLeft($card, 380 - $expandedWidth)
+  [System.Windows.Controls.Canvas]::SetTop($card, (470 - $panelHeight) / 2)
+  $canvas.Children.Add($card) | Out-Null
+
+
+
+  $canvas.Measure([System.Windows.Size]::new(380, 470))
+  $canvas.Arrange([System.Windows.Rect]::new(0, 0, 380, 470))
+  $canvas.UpdateLayout()
+  $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap 380, 470, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+  $bmp.Render($canvas)
   $encoder = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
   $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
   $stream = [System.IO.File]::Create($RenderTo)
   try { $encoder.Save($stream) } finally { $stream.Dispose() }
-  Write-Output "rendered $RenderTo"
+  Write-Output "rendered $RenderTo height=$panelHeight"
   exit 0
 }
 
 Apply-Skin
-Show-Collapsed
 
 $window.Add_MouseEnter({
   if ($null -ne $script:collapsing) { $script:collapsing.Stop(); $script:collapsing = $null }
-  if (-not $script:expanded) { Show-Expanded }
+  if ($script:visible) { Expand }
 })
 $window.Add_MouseLeave({
   if ($null -ne $script:collapsing) { $script:collapsing.Stop() }
   $script:collapsing = New-Object System.Windows.Threading.DispatcherTimer
-  $script:collapsing.Interval = [TimeSpan]::FromMilliseconds(220)
+  $script:collapsing.Interval = [TimeSpan]::FromMilliseconds(240)
   $script:collapsing.Add_Tick({
     $script:collapsing.Stop()
     $script:collapsing = $null
-    if (-not $window.IsMouseOver) { Show-Collapsed }
+    if (-not $window.IsMouseOver) { Collapse }
   })
   $script:collapsing.Start()
 })
@@ -238,7 +387,7 @@ $toggleItem.Add_Click({
   $script:enabled = -not $script:enabled
   Write-Enabled $script:enabled
   $toggleItem.Checked = $script:enabled
-  Set-Visibility
+  if ($script:enabled) { Show-Overlay } else { Hide-Overlay }
 })
 $quitItem = New-Object System.Windows.Forms.ToolStripMenuItem('退出悬浮窗')
 $quitItem.Add_Click({
@@ -259,13 +408,14 @@ $script:notify.Add_MouseDoubleClick({
   $script:enabled = -not $script:enabled
   Write-Enabled $script:enabled
   $toggleItem.Checked = $script:enabled
-  Set-Visibility
+  if ($script:enabled) { Show-Overlay } else { Hide-Overlay }
 })
 
 $state = Read-State
 $script:enabled = $state.enabled
 $script:items = $state.items
 $toggleItem.Checked = $script:enabled
+Update-TrayText
 
 $poll = New-Object System.Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(1500)
@@ -277,12 +427,15 @@ $poll.Add_Tick({
       if ($next.items[$i] -ne $script:items[$i]) { $changed = $true; break }
     }
   }
-  if ($changed -or $next.enabled -ne $script:enabled) {
+  if ($changed) {
     $script:items = $next.items
+    Refresh-Content
+    Update-TrayText
+  }
+  if ($next.enabled -ne $script:enabled) {
     $script:enabled = $next.enabled
     $toggleItem.Checked = $script:enabled
-    if ($script:expanded) { $border.Child = (New-Panel) }
-    Set-Visibility
+    if ($script:enabled) { Show-Overlay } else { Hide-Overlay }
   }
   if ($ParentPid -gt 0) {
     $alive = $null -ne (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)
@@ -294,5 +447,5 @@ $poll.Add_Tick({
 })
 $poll.Start()
 
-Set-Visibility
+if ($script:enabled) { Show-Overlay }
 $app.Run() | Out-Null
