@@ -1,6 +1,6 @@
 {
   "name": "dsh-weekly-journal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "One weekly page in the DSH sidebar: numbered entries, check-off, automation-task hand-off.",
   "license": "MIT",
@@ -33,6 +33,7 @@
     "client.js",
     "cordis.patch.yml",
     "src",
+    "overlay",
     "locale/*.json",
     "docs",
     "icon.svg",

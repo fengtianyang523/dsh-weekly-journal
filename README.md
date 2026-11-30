@@ -15,6 +15,18 @@
 - 上一周折在下面一行，默认收起、只读，并标注它哪天消失；
 - 更早的周记由宿主直接删除——**没有列表、没有归档、没有回收站，也删不掉卡片本身，只能清空重写**。
 
+## 桌面悬浮（Windows）
+
+页面右上角的图钉按钮打开「桌面悬浮」：
+
+- 桌面右边缘出现一条 14px 的折叠箭头，鼠标移上去向左展开，只列**本周未完成**的条目，没有标题和日期；
+- 任务栏通知区有「周记」图标，菜单里可以勾选/取消「显示悬浮窗」，也可以退出；
+- 开关写进 `overlay.json`，重启后保持。
+
+![overlay](docs/overlay-preview.png)
+
+DSH 的插件跑在独立的 Node 进程里，拿不到 Electron 的窗口与托盘，所以悬浮层是一个由插件启动、喂数据的 WPF 小进程（`overlay/overlay.ps1`，`powershell.exe -STA`）。它每 1.5 秒读一次 `overlay.json`，宿主进程退出时自动结束。非 Windows 平台不显示图钉按钮。
+
 ## 安装
 
 要求 DSH Desktop / Web `0.2.2-rc.5` 或相近版本。
@@ -63,6 +75,7 @@ git clone https://github.com/fengtianyang523/dsh-weekly-journal.git
 
 ```bash
 node test/week.test.mjs        # 周计算、保留策略、CAS、损坏恢复
+node test/overlay.test.mjs     # 悬浮层状态文件、开关、进程生命周期
 node test/client-shape.test.mjs # 模块类型与槽位注册载荷
 ```
 

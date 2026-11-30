@@ -13,6 +13,7 @@ window.__ModuleLoader__.load({
     const NS = 'weeklyJournal'
     const API_NOTES = '/api/weekly-journal/notes'
     const API_SCHEDULE = '/api/weekly-journal/schedule'
+    const API_OVERLAY = '/api/weekly-journal/overlay'
     const PREV_KEY = 'dsh.weekly-journal.previousOpen'
 
     /* ------------------------------------------------------------------ */
@@ -72,6 +73,10 @@ window.__ModuleLoader__.load({
       'error.retry': '重试',
       'offline': '离线，修改无法保存',
       'crash': '周记面板出错',
+      'overlay.toggle': '桌面悬浮',
+      'overlay.on': '关闭桌面悬浮',
+      'overlay.off': '打开桌面悬浮',
+      'overlay.failed': '无法切换桌面悬浮',
     }
 
     const en = {
@@ -127,6 +132,10 @@ window.__ModuleLoader__.load({
       'error.retry': 'Retry',
       'offline': 'Offline — changes cannot be saved',
       'crash': 'The journal panel failed',
+      'overlay.toggle': 'Desktop overlay',
+      'overlay.on': 'Turn the desktop overlay off',
+      'overlay.off': 'Turn the desktop overlay on',
+      'overlay.failed': 'Could not switch the desktop overlay',
     }
 
     /* ------------------------------------------------------------------ */
@@ -283,6 +292,26 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * GET JSON from one journal route.
+     * @param {string} url - the route.
+     * @returns {Promise<{ ok: boolean, status: number, data: any }>} the outcome.
+     */
+    async function getJson(url) {
+      try {
+        const response = await fetch(url)
+        let data = null
+        try {
+          data = await response.json()
+        } catch {
+          data = null
+        }
+        return { ok: response.ok, status: response.status, data }
+      } catch {
+        return { ok: false, status: 0, data: null }
+      }
+    }
+
     /* ------------------------------------------------------------------ */
     /* Styles                                                              */
     /* ------------------------------------------------------------------ */
@@ -298,6 +327,7 @@ window.__ModuleLoader__.load({
 .wj-save button{border:0;background:none;padding:0;font:inherit;color:var(--dsw-alias-state-error-primary);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 .wj-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-caption);cursor:pointer}
 .wj-icon:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.wj-icon[data-on="true"]{color:var(--dsw-alias-state-business-primary)}
 .wj-icon:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 .wj-search{display:flex;align-items:center;gap:8px;height:36px;margin:16px 0 24px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;transition:border-color .15s}
 .wj-search:focus-within{border-color:var(--dsw-alias-state-business-primary)}
@@ -447,6 +477,13 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
       return svg({ size: 12 }, [
         h('circle', { key: 'a', cx: 12, cy: 12, r: 8.5 }),
         h('path', { key: 'b', d: 'M12 8v4.5l3 1.5' }),
+      ])
+    }
+
+    function PinIcon() {
+      return svg({ size: 16 }, [
+        h('path', { key: 'a', d: 'M9.5 4h5l-.7 5.2 2.7 2.8v1.5H7.5V12l2.7-2.8L9.5 4Z' }),
+        h('path', { key: 'b', d: 'M12 13.5V20' }),
       ])
     }
 
@@ -638,6 +675,7 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
       const [scrolled, setScrolled] = React.useState(false)
       const [focusId, setFocusId] = React.useState(null)
       const [offline, setOffline] = React.useState(typeof navigator !== 'undefined' && navigator.onLine === false)
+      const [overlay, setOverlay] = React.useState({ available: false, enabled: false })
 
       const scrollRef = React.useRef(null)
       const searchRef = React.useRef(null)
@@ -656,6 +694,14 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
        * Load (or create) this week's note and its predecessor.
        * @returns {Promise<void>} resolution after the state settles.
        */
+      const refreshOverlay = React.useCallback(async () => {
+        const result = await getJson(API_OVERLAY)
+        if (!mounted.current) return
+        if (result.ok && result.data) {
+          setOverlay({ available: result.data.available === true, enabled: result.data.enabled === true })
+        }
+      }, [])
+
       const bootstrap = React.useCallback(async () => {
         const result = await postJson(API_NOTES, { op: 'ensureWeek' })
         if (!mounted.current) return
@@ -667,7 +713,8 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
         setCurrent(result.data.current)
         setPrevious(result.data.previous || null)
         setPhase('ready')
-      }, [])
+        void refreshOverlay()
+      }, [refreshOverlay])
 
       React.useEffect(() => {
         mounted.current = true
@@ -917,6 +964,8 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
         }
         const onOnline = () => setOffline(false)
         const onOffline = () => setOffline(true)
+        const onFocus = () => { void refreshOverlay() }
+        window.addEventListener('focus', onFocus)
         document.addEventListener('visibilitychange', onVisible)
         window.addEventListener('online', onOnline)
         window.addEventListener('offline', onOffline)
@@ -925,8 +974,9 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
           document.removeEventListener('visibilitychange', onVisible)
           window.removeEventListener('online', onOnline)
           window.removeEventListener('offline', onOffline)
+          window.removeEventListener('focus', onFocus)
         }
-      }, [phase, checkWeek])
+      }, [phase, checkWeek, refreshOverlay])
 
       React.useEffect(() => {
         const onKey = event => {
@@ -996,6 +1046,26 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
       }
 
       /**
+       * Show or hide the desktop overlay.
+       * @returns {Promise<void>} resolution after the request settles.
+       */
+      const toggleOverlay = React.useCallback(async () => {
+        if (pendingRef.current !== null) await flush()
+        const next = !overlay.enabled
+        setOverlay(state => ({ ...state, enabled: next }))
+        const result = await postJson(API_OVERLAY, { enabled: next })
+        if (!mounted.current) return
+        if (!result.ok || !result.data) {
+          setOverlay(state => ({ ...state, enabled: !next }))
+          clearTimeout(toastTimer.current)
+          setToast({ message: t('overlay.failed'), actionLabel: null, onAction: null })
+          toastTimer.current = window.setTimeout(() => { if (mounted.current) setToast(null) }, 4000)
+          return
+        }
+        setOverlay({ available: result.data.available === true, enabled: result.data.enabled === true })
+      }, [overlay.enabled, flush, t])
+
+      /**
        * Jump to the Automation tasks panel.
        */
       const openTasksPanel = () => {
@@ -1034,6 +1104,17 @@ body:not([data-ds-dark-theme]) .wj-sheet{background:#fff;box-shadow:0 1px 2px rg
               ? h('span', { className: 'wj-save', role: 'status' }, t('note.saveFailed'), ' ',
                 h('button', { type: 'button', onClick: () => { void flush() } }, t('note.retry')))
               : null,
+        overlay.available
+          ? h('button', {
+            type: 'button',
+            className: 'wj-icon',
+            'data-on': overlay.enabled ? 'true' : 'false',
+            'aria-pressed': overlay.enabled ? 'true' : 'false',
+            'aria-label': overlay.enabled ? t('overlay.on') : t('overlay.off'),
+            title: overlay.enabled ? t('overlay.on') : t('overlay.off'),
+            onClick: () => { void toggleOverlay() },
+          }, h(PinIcon))
+          : null,
         h('button', {
           type: 'button',
           className: 'wj-icon',

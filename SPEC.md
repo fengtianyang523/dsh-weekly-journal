@@ -19,6 +19,14 @@
 6. 条目正文与序号同为 16/28，序号列 30px **左对齐**（与「＋ 新增序号」同一左边缘）；标题行 16/24。
 7. 上一周折叠区展开后显示一行 `11月30日 自动删除`。
 
+**v1.3 桌面悬浮层（Windows）**
+
+- 页面右上角新增图钉开关（`aria-pressed`），仅在 Windows 桌面出现。
+- 开关与条目写入 `<DSH_HOME>/storages/weekly-journal/overlay.json`：`{ enabled, updatedAt, items: [{ text }] }`，只含**本周未完成且非空**的条目（上限 30 条、每条 200 字）。
+- 悬浮层是 `overlay/overlay.ps1` 实现的 WPF 小进程：右边缘 14px 折叠箭头，hover 向左展开 320×420，无标题无日期；通知区图标可勾选开关或退出；关闭只隐藏窗口、保留托盘；插件卸载时结束进程。
+- 由 Host 以 `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File … -ParentPid <pid>` 启动，父进程消失自清；连续退出 3 次后停止重试并记警告。
+- 限制说明：Host 插件运行在独立 Node 进程，**无法直接创建 Electron 窗口或托盘**；这是不修改桌面外壳的唯一实现路径，代价是 Windows-only 与一个独立进程。
+
 **v1.1 相对 v1.0 的变化**
 
 1. **取消卡片列表**：整页就是一张本周纸面，进入即可编辑，不再需要「点开卡片」。

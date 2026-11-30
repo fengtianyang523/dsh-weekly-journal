@@ -2,7 +2,9 @@
  * Host half of the weekly journal: two JSON routes over one notes document,
  * plus the Schedule hand-off used by the entry menu.
  */
+import { fileURLToPath } from 'node:url'
 import { createStore } from './src/host/store.js'
+import { createOverlay, unfinishedItems } from './src/host/overlay.js'
 
 /** Required Host services. */
 export const inject = ['connection']
@@ -73,6 +75,32 @@ export function apply(ctx, config = {}) {
     logger: ctx.logger,
   })
 
+  const overlay = createOverlay({
+    home,
+    logger: ctx.logger,
+    scriptPath: fileURLToPath(new URL('./overlay/overlay.ps1', import.meta.url)),
+  })
+  ctx.effect(() => () => overlay.dispose(), 'weekly-journal: desktop overlay')
+
+  /**
+   * Keep the desktop overlay in step with the current week.
+   * @param {object | null} note - the current week's note.
+   */
+  function syncOverlay(note) {
+    void overlay.syncItems(unfinishedItems(note))
+  }
+
+  void (async () => {
+    try {
+      const { current } = await store.read()
+      syncOverlay(current)
+      const state = await overlay.readState()
+      if (state.enabled) await overlay.setEnabled(true)
+    } catch {
+      /* the overlay waits for the first successful read */
+    }
+  })()
+
   /**
    * Map a thrown storage error onto a JSON failure.
    * @param {unknown} error - the thrown value.
@@ -102,7 +130,9 @@ export function apply(ctx, config = {}) {
         const body = parsed.body ?? {}
         const op = typeof body.op === 'string' ? body.op : ''
         if (op === 'ensureWeek') {
-          return json(await store.ensure())
+          const ensured = await store.ensure()
+          syncOverlay(ensured.current)
+          return json(ensured)
         }
         if (op === 'save' || op === 'clear') {
           const input = op === 'clear' ? { ...body, items: [] } : body
@@ -113,6 +143,7 @@ export function apply(ctx, config = {}) {
             }
             return json({ code: result.code ?? 'invalid-request', message: 'The request was rejected.' }, 400)
           }
+          syncOverlay(result.note)
           return json(result)
         }
         return json({ code: 'invalid-request', message: 'Unknown operation.' }, 400)
@@ -121,6 +152,26 @@ export function apply(ctx, config = {}) {
       }
     },
   }), 'weekly-journal: notes route')
+
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/weekly-journal/overlay',
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    async fetch(request) {
+      try {
+        if (request.method === 'GET') {
+          const enabled = await overlay.isEnabled()
+          return json({ enabled, available: overlay.available })
+        }
+        const parsed = await readJson(request)
+        if (parsed.error !== undefined) return parsed.error
+        const state = await overlay.setEnabled(parsed.body?.enabled === true)
+        return json(state)
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }), 'weekly-journal: overlay route')
 
   ctx.effect(() => ctx.connection.fetch.register({
     path: '/api/weekly-journal/schedule',
