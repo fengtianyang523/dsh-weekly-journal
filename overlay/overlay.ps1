@@ -8,11 +8,21 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WjWin32 {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+}
+'@ -ErrorAction SilentlyContinue
+
 $statePath = Join-Path $DataHome 'storages\weekly-journal\overlay.json'
 $collapsedWidth = 14.0
 $expandedWidth = 320.0
 $collapsedHeight = 96.0
 $minHeight = 76.0
+$maxPanelHeight = 420.0
 
 $script:expanded = $false
 $script:visible = $false
@@ -31,13 +41,9 @@ function Get-Palette {
     $light = $value.AppsUseLightTheme -ne 0
   } catch { }
   if ($light) {
-    return @{
-      Fill = '#FFFFFF'; Stroke = '#E3E6EB'; Text = '#3C4149'; Muted = '#9AA0A8'
-    }
+    return @{ Fill = '#FFFFFF'; Stroke = '#E3E6EB'; Text = '#3C4149'; Muted = '#9AA0A8' }
   }
-  return @{
-    Fill = '#1F2022'; Stroke = '#33353A'; Text = '#DDDFE3'; Muted = '#8B929C'
-  }
+  return @{ Fill = '#1F2022'; Stroke = '#33353A'; Text = '#DDDFE3'; Muted = '#8B929C' }
 }
 
 function Read-State {
@@ -75,6 +81,51 @@ function Write-Enabled([bool]$enabled) {
 
 function New-Brush([string]$hex) {
   return (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($hex)))
+}
+
+# Work area of the screen the DSH window is on, in WPF device-independent units.
+# Recomputed on every use: the helper may outlive a monitor or scaling change.
+function Get-TargetArea {
+  $fallback = [System.Windows.SystemParameters]::WorkArea
+  try {
+    $screen = $null
+    $proc = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like '*DeepSeek*' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($null -ne $proc) {
+      $rect = New-Object 'WjWin32+RECT'
+      if ([WjWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+        $bounds = New-Object System.Drawing.Rectangle($rect.Left, $rect.Top, ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top))
+        $screen = [System.Windows.Forms.Screen]::FromRectangle($bounds)
+      }
+    }
+    if ($null -eq $screen) {
+      $screen = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position)
+    }
+    if ($null -eq $screen) { return $fallback }
+    $work = $screen.WorkingArea
+    $scaleX = 1.0
+    $scaleY = 1.0
+    try {
+      $dpi = [System.Windows.Media.VisualTreeHelper]::GetDpi($window)
+      if ($dpi.DpiScaleX -gt 0) { $scaleX = $dpi.DpiScaleX }
+      if ($dpi.DpiScaleY -gt 0) { $scaleY = $dpi.DpiScaleY }
+    } catch { }
+    return @{
+      Left = $work.Left / $scaleX
+      Top = $work.Top / $scaleY
+      Right = $work.Right / $scaleX
+      Bottom = $work.Bottom / $scaleY
+      Width = $work.Width / $scaleX
+      Height = $work.Height / $scaleY
+    }
+  } catch {
+    return $fallback
+  }
+}
+
+function Get-MaxPanelHeight($area) {
+  $height = [Math]::Min($maxPanelHeight, $area.Height - 120.0)
+  if ($height -lt $minHeight) { $height = $minHeight }
+  return $height
 }
 
 function Build-ListItem([int]$index, [string]$text, $palette) {
@@ -146,10 +197,6 @@ function Build-Panel([double]$maxHeight) {
 $app = New-Object System.Windows.Application
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
 
-$area = [System.Windows.SystemParameters]::WorkArea
-$maxHeight = [Math]::Min(420.0, $area.Height - 120.0)
-if ($maxHeight -lt $minHeight) { $maxHeight = $minHeight }
-
 $window = New-Object System.Windows.Window
 $window.WindowStyle = 'None'
 $window.AllowsTransparency = $true
@@ -160,10 +207,13 @@ $window.ShowActivated = $false
 $window.ResizeMode = 'NoResize'
 $window.SnapsToDevicePixels = $true
 $window.Opacity = 0
+
+$startArea = Get-TargetArea
 $window.Width = $collapsedWidth
 $window.Height = $collapsedHeight
-$window.Left = $area.Right
-$window.Top = $area.Top + ($area.Height - $collapsedHeight) / 2
+$window.Left = $startArea.Right
+$window.Top = $startArea.Top + ($startArea.Height - $collapsedHeight) / 2
+$script:geom = @{ w = $collapsedWidth; h = $collapsedHeight; l = $startArea.Right; t = $window.Top }
 
 $border = New-Object System.Windows.Controls.Border
 $border.BorderThickness = New-Object System.Windows.Thickness(0.5, 0.5, 0, 0.5)
@@ -178,7 +228,7 @@ $arrow.HorizontalAlignment = 'Center'
 $arrow.VerticalAlignment = 'Center'
 $border.Child = $arrow
 
-function Get-CollapsedGeometry {
+function Get-CollapsedGeometry($area) {
   return @{
     w = $collapsedWidth
     h = $collapsedHeight
@@ -187,7 +237,7 @@ function Get-CollapsedGeometry {
   }
 }
 
-function Get-ExpandedGeometry([double]$height) {
+function Get-ExpandedGeometry($area, [double]$height) {
   return @{
     w = $expandedWidth
     h = $height
@@ -237,26 +287,20 @@ function Set-CollapsedContent {
   $border.Child = $arrow
 }
 
-function Set-ExpandedContent($panel) {
-  $border.CornerRadius = New-Object System.Windows.CornerRadius(16, 0, 0, 16)
-  $border.Child = $panel
-}
-
 function Expand {
   if ($script:expanded) { return }
   $script:expanded = $true
-  $built = Build-Panel $maxHeight
-  $panel = $built.panel
-  $height = $built.height
+  $area = Get-TargetArea
+  $built = Build-Panel (Get-MaxPanelHeight $area)
   $border.CornerRadius = New-Object System.Windows.CornerRadius(16, 0, 0, 16)
-  $border.Child = $panel
-  Animate-To (Get-ExpandedGeometry $height) 240
+  $border.Child = $built.panel
+  Animate-To (Get-ExpandedGeometry $area $built.height) 240
 }
 
 function Collapse {
   if (-not $script:expanded) { return }
   $script:expanded = $false
-  Animate-To (Get-CollapsedGeometry) 200
+  Animate-To (Get-CollapsedGeometry (Get-TargetArea)) 200
   if ($null -ne $script:swapTimer) { $script:swapTimer.Stop() }
   $script:swapTimer = New-Object System.Windows.Threading.DispatcherTimer
   $script:swapTimer.Interval = [TimeSpan]::FromMilliseconds(210)
@@ -271,15 +315,21 @@ function Show-Overlay {
   if ($script:visible) { return }
   $script:visible = $true
   $script:expanded = $false
-  $script:geom = @{ w = $collapsedWidth; h = $collapsedHeight; l = $area.Right; t = $area.Top + ($area.Height - $collapsedHeight) / 2 }
+  $area = Get-TargetArea
+  $script:geom = @{
+    w = $collapsedWidth
+    h = $collapsedHeight
+    l = $area.Right
+    t = $area.Top + ($area.Height - $collapsedHeight) / 2
+  }
   $window.Width = $collapsedWidth
   $window.Height = $collapsedHeight
   $window.Left = $area.Right
   $window.Top = $script:geom.t
-  $window.Opacity = 0
+  $script:opacity = 0
   Set-CollapsedContent
   if (-not $window.IsVisible) { $window.Show() }
-  Animate-To (Get-CollapsedGeometry) 320
+  Animate-To (Get-CollapsedGeometry $area) 320
   Animate-Opacity 1 300
 }
 
@@ -288,7 +338,7 @@ function Hide-Overlay {
   $script:visible = $false
   $script:expanded = $false
   $target = $script:geom.Clone()
-  $target.l = $area.Right
+  $target.l = (Get-TargetArea).Right
   Animate-To $target 260
   Animate-Opacity 0 220
   if ($null -ne $script:swapTimer) { $script:swapTimer.Stop() }
@@ -304,13 +354,22 @@ function Hide-Overlay {
 function Refresh-Content {
   if (-not $script:visible) { return }
   if ($script:expanded) {
-    $built = Build-Panel $maxHeight
-    $panel = $built.panel
-    $height = $built.height
-    $border.Child = $panel
-    Animate-To (Get-ExpandedGeometry $height) 180
+    $area = Get-TargetArea
+    $built = Build-Panel (Get-MaxPanelHeight $area)
+    $border.Child = $built.panel
+    Animate-To (Get-ExpandedGeometry $area $built.height) 180
   } else {
     Set-CollapsedContent
+  }
+}
+
+# Re-dock after a monitor, resolution, or scaling change while the overlay is open.
+function Sync-Screen {
+  if (-not $script:visible) { return }
+  $area = Get-TargetArea
+  $target = if ($script:expanded) { Get-ExpandedGeometry $area $script:geom.h } else { Get-CollapsedGeometry $area }
+  if ([Math]::Abs($target.l - $script:geom.l) -gt 1 -or [Math]::Abs($target.t - $script:geom.t) -gt 1 -or [Math]::Abs($target.w - $script:geom.w) -gt 1) {
+    Animate-To $target 240
   }
 }
 
@@ -326,7 +385,7 @@ if ($RenderTo -ne '') {
     '把周报模板固化成自动化任务'
   )
   Apply-Skin
-  $built = Build-Panel $maxHeight
+  $built = Build-Panel $maxPanelHeight
   $panel = $built.panel
   $panelHeight = $built.height
 
@@ -346,8 +405,6 @@ if ($RenderTo -ne '') {
   [System.Windows.Controls.Canvas]::SetLeft($card, 380 - $expandedWidth)
   [System.Windows.Controls.Canvas]::SetTop($card, (470 - $panelHeight) / 2)
   $canvas.Children.Add($card) | Out-Null
-
-
 
   $canvas.Measure([System.Windows.Size]::new(380, 470))
   $canvas.Arrange([System.Windows.Rect]::new(0, 0, 380, 470))
@@ -437,6 +494,7 @@ $poll.Add_Tick({
     $toggleItem.Checked = $script:enabled
     if ($script:enabled) { Show-Overlay } else { Hide-Overlay }
   }
+  Sync-Screen
   if ($ParentPid -gt 0) {
     $alive = $null -ne (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)
     if (-not $alive) {
